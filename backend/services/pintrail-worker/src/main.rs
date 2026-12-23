@@ -5,7 +5,11 @@
 //! object storage. Runs as N independent replicas with no coordination beyond
 //! the database (docs/DESIGN.md §2.5).
 
+mod attachment_text;
+mod backfill_attachments;
 mod media;
+mod ocr;
+mod pdf_text;
 mod queue;
 mod search_embeddings;
 mod search_index;
@@ -18,6 +22,7 @@ use pintrail_storage::{Storage, StorageConfig};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
+use crate::attachment_text::{append_chunks, plain_text_chunks, SourceKind};
 use crate::queue::{AttachmentKind, Job};
 
 struct Config {
@@ -94,9 +99,10 @@ impl Config {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
+    let command = std::env::args().nth(1);
 
     // Local text backfills need PostgreSQL only, not S3 or a running web API.
-    if std::env::args().nth(1).as_deref() == Some("index-search-text-once") {
+    if command.as_deref() == Some("index-search-text-once") {
         let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
         let db = PgPoolOptions::new()
             .max_connections(2)
@@ -117,7 +123,7 @@ async fn main() -> anyhow::Result<()> {
     // A PostgreSQL-only semantic-search worker for local development. It runs
     // continuously, so edits are processed without a separate indexing command.
     if matches!(
-        std::env::args().nth(1).as_deref(),
+        command.as_deref(),
         Some("search-loop" | "index-search-once")
     ) {
         let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
@@ -126,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
             .connect(&database_url)
             .await?;
         let mut embeddings = search_embeddings::Worker::load(&db).await?;
-        let once = std::env::args().nth(1).as_deref() == Some("index-search-once");
+        let once = command.as_deref() == Some("index-search-once");
         loop {
             if let Err(err) = search_index::poll_once(&db, 64, 3, 300).await {
                 if once {
@@ -160,6 +166,20 @@ async fn main() -> anyhow::Result<()> {
 
     let storage = Storage::connect(&config.storage).await?;
     storage.check().await?;
+
+    if let Some(kind) = match command.as_deref() {
+        Some("backfill-pdf-search") => Some(SourceKind::Pdf),
+        Some("backfill-image-search") => Some(SourceKind::ImageOcr),
+        Some("backfill-text-search") => Some(SourceKind::Text),
+        _ => None,
+    } {
+        let options: Vec<_> = std::env::args().skip(2).collect();
+        anyhow::ensure!(
+            options.is_empty() || options.as_slice() == ["--refresh"],
+            "the only backfill option is --refresh"
+        );
+        return backfill_attachments::run(&db, &storage, kind, !options.is_empty()).await;
+    }
 
     let router = match &config.valhalla_url {
         Some(url) => Some(trail_route::Valhalla::new(url)?),
@@ -247,24 +267,23 @@ async fn poll_once(db: &PgPool, storage: &Storage, config: &Config) -> anyhow::R
         tracing::warn!(requeued, "returned abandoned jobs to the queue");
     }
 
-    let jobs = queue::claim(db, config.batch_size).await?;
-    if jobs.is_empty() {
-        return Ok(());
-    }
-
-    tracing::info!(count = jobs.len(), "claimed jobs");
-
-    // Sequential on purpose. Processing is CPU-bound, so running a batch
-    // concurrently on one worker would contend for the same cores; throughput
-    // comes from running more replicas, which the queue already supports.
-    for job in jobs {
+    // Claim just before CPU-bound processing. Remember this poll's jobs so
+    // failed ones wait for the next tick before this worker retries them.
+    let mut attempted = Vec::new();
+    for _ in 0..config.batch_size {
+        let Some(job) = queue::claim(db, &attempted).await? else {
+            break;
+        };
+        attempted.push(job.id);
         let id = job.id;
         let attempts = job.attempts;
 
         match process(storage, &job).await {
             Ok(success) => {
-                queue::mark_processed(db, id, success).await?;
-                tracing::info!(attachment_id = %id, "processed");
+                let passages = success.search_chunks.len();
+                if queue::mark_processed(db, &job, success).await? {
+                    tracing::info!(attachment_id = %id, passages, "processed");
+                }
             }
             Err(err) => {
                 // `{:#}` keeps the whole anyhow context chain, which is what
@@ -287,6 +306,30 @@ async fn poll_once(db: &PgPool, storage: &Storage, config: &Config) -> anyhow::R
 
 async fn process(storage: &Storage, job: &Job) -> anyhow::Result<queue::Success> {
     let original = storage.get(&job.original_storage_key).await?;
+    let mut search_chunks = if job.kind == AttachmentKind::Pdf {
+        match pdf_text::extract(&original).await {
+            Ok(extraction) => {
+                if extraction.incomplete_ocr {
+                    tracing::warn!(attachment_id = %job.id, "PDF OCR was incomplete");
+                }
+                extraction.chunks
+            }
+            Err(error) => {
+                tracing::warn!(attachment_id = %job.id, %error, "PDF text extraction skipped");
+                Vec::new()
+            }
+        }
+    } else if job.kind == AttachmentKind::Text {
+        match plain_text_chunks(&original) {
+            Ok(chunks) => chunks,
+            Err(error) => {
+                tracing::warn!(attachment_id = %job.id, %error, "text note indexing skipped");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
 
     // Decoding and re-encoding are CPU-bound and would stall the async
     // runtime; this hands them to the blocking pool.
@@ -316,8 +359,16 @@ async fn process(storage: &Storage, job: &Job) -> anyhow::Result<queue::Success>
             processed_mime_type: job.original_mime_type.clone(),
             width: None,
             height: None,
+            search_chunks,
         });
     };
+
+    if kind == AttachmentKind::Image {
+        match ocr::image(&processed.bytes).await {
+            Ok(text) => append_chunks(&mut search_chunks, &text, None, true),
+            Err(error) => tracing::warn!(attachment_id = %job.id, %error, "image OCR skipped"),
+        }
+    }
 
     // Mirrors the originals/ layout so an object's purpose is obvious from its
     // key alone.
@@ -335,6 +386,7 @@ async fn process(storage: &Storage, job: &Job) -> anyhow::Result<queue::Success>
         processed_mime_type: processed.mime_type.to_string(),
         width: processed.width,
         height: processed.height,
+        search_chunks,
     })
 }
 

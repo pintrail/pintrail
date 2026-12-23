@@ -1,7 +1,7 @@
 {% from "studio_macros.html" import help, who %}
 {# Review status and the actions this author may take on it. Owners submit
    and withdraw; admins approve or send back with a note. #}
-<div class="card review-card status-border-{{ a.status }}">
+<div class="card review-card status-border-{{ a.status }}" id="artifact-review">
   <h3>Review{{ help("review-and-the-app", "Only approved artifacts appear in the Pintrail app") }}</h3>
   {% if a.status == "draft" %}
     {% if a.review_note %}
@@ -11,10 +11,10 @@
       <p>{{ a.review_note }}</p>
     </div>
     {% else %}
-    <p class="hint" style="margin-top:0">Draft. Nobody has been asked to review it yet.</p>
+    <p class="hint" style="margin-top:0">Draft. Submit when your description and sources are ready.</p>
     {% endif %}
   {% elif a.status == "ready" %}
-    <p style="margin-top:0">Waiting for review{% if a.submitted_at %} since <time data-local datetime="{{ a.submitted_at }}">{{ a.submitted_at[:10] }}</time>{% endif %}.</p>
+    <p style="margin-top:0">Waiting for review{% if a.submitted_at %} since <time data-local datetime="{{ a.submitted_at }}">{{ a.submitted_at[:10] }}</time>{% endif %}. The artifact appears in public search once it and any parent artifacts are approved and indexed.</p>
   {% else %}
     <p style="margin-top:0">Approved{% if a.reviewed_by %} by {{ who(a.reviewed_by) }}{% endif %}{% if a.reviewed_at %} <time data-local datetime="{{ a.reviewed_at }}">{{ a.reviewed_at[:10] }}</time>{% endif %}.
     {% if is_owner and not is_admin %}<span class="hint">If you change it, it goes back for review.</span>{% endif %}</p>

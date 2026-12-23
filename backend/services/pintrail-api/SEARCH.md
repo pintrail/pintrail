@@ -5,6 +5,106 @@ keyword, semantic or hybrid retrieval (#28). Semantic remains the default while
 the hybrid implementation is evaluated. Location ranking is separate follow-up
 work. No answer-generation provider or paid API key is involved.
 
+To try it in a browser, sign in to Studio and open **Search published
+artifacts** (`/studio/search`). Enter a question or artifact name, or open
+**Search options** to compare the same query across all three modes. Use
+**Ask Pintrail** to carry the current query into the question form. Studio shows
+up to two results and uses the same ranking, approval rules, rate limit and
+setup as the API.
+
+With local search enabled, set `ASK_PREVIEW_ENABLED=true` to open **Try the
+Q&A preview** in Studio (`/studio/ask`). Try these against the UMass seed:
+
+- **What is the rainforest room?** Open the Durfee Conservatory citation.
+- **Compare Durfee Conservatory vs CNS Research and Education Greenhouse.**
+  Open the supporting excerpt from each artifact.
+- **Where is the campus fusion reactor?** The answer should report insufficient evidence.
+
+The local preview quotes published descriptions, PDF passages, image
+captions, OCR text, and text notes. Ordinary questions retrieve up to five sources, with a
+maximum of three per artifact. `Compare <name> vs <name>`
+selects two distinctly named, published artifacts. If either name is missing
+or ambiguous, comparison returns insufficient evidence.
+
+Clients can also send `POST /ask` with JSON `{"question":"What is the rainforest room?"}`
+and the same credentials as `/search`. A successful answer has `status` set
+to `answered` and contains `answer` text and `citations` with artifact IDs
+and names plus a verified `quote`. `insufficient_evidence` returns a null answer
+and empty citations. The preview matches terms against descriptions and can miss
+answers expressed using different words. Q&A is disabled by default and limits
+each account to ten attempts per minute.
+
+For generated answers, set `ASK_PROVIDER=anthropic` and supply
+`ANTHROPIC_API_KEY` in the API server's private environment. The default model
+is `claude-haiku-5-5`; set `ANTHROPIC_MODEL` to choose another model that
+supports structured output. The request sends the question, numbered sources,
+and their approved artifact names, descriptions, and image captions. The API asks for a concise
+answer and verbatim supporting excerpts using
+[Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+It checks every quote against the numbered description and looks up citation
+links locally. A final publication and content check prevents returning a
+description that changed during generation. Quote checks verify the evidence
+exists; they do not independently verify all claims in a generated answer.
+Provider calls have a 20-second deadline and a four-call concurrency limit.
+Token counts and timings are logged without questions or source text.
+
+## PDF, image, and text attachments
+
+Upload a PDF, image, or `.txt` note to an artifact through Studio. The media worker uses
+Poppler to extract selectable text from the first 50 PDF pages, keeping their
+original one-based page numbers. For pages without selectable text, it renders
+each page and runs local Tesseract OCR with English language data. The PDF has a
+shared 20-second OCR budget. The worker retains selectable text and logs
+skipped pages if OCR cannot finish. Images use OCR on the normal WebP preview.
+The media worker saves passages in `search_documents` when it marks the
+attachment processed. The existing embedding worker fills `search_embeddings`
+when `SEARCH_EMBEDDINGS_ENABLED=true` and the pgvector schema is installed.
+The artifact and its parents must be approved before passages appear in
+search or Q&A.
+
+Search stays grouped by artifact. A PDF match adds `attachment_id` and
+`page_number` to the result and shows its matched excerpt. Q&A can cite several
+pages and returns the same two fields inside a citation's `pdf` object.
+When a question names a short phrase such as “construction type,” Q&A can
+reserve one source for an attachment passage containing that exact phrase.
+`GET /attachments/{id}/pdf/{page}` checks publication and redirects an
+authenticated client to the original PDF at the cited page.
+An image hit links to `GET /attachments/{id}/image`, which checks publication
+and opens the processed image. Image Q&A citations include
+`image_attachment_id`. Both PDF and image passages recognized by OCR are
+marked `is_ocr: true`.
+
+Author-written captions on processed images are indexed through the
+artifact search queue. The migration queues existing captions. Caption edits
+and removals hide older passages immediately while the worker builds the
+new version. Caption results link to the image, just like OCR results.
+
+Text notes use UTF-8 and can be up to 128 KiB for indexing. A citation includes
+`text_attachment_id` and links to `GET /attachments/{id}/text`, which checks
+approval before opening the original note. Studio's attachment gallery also
+lets collectors add and edit photo captions.
+
+The local preview uses approved PDF passages automatically. For Anthropic,
+enable `ASK_ALLOW_PDF_CONTEXT=true` only where sending approved PDF text is
+authorized. The provider receives the selected PDF passages, page numbers,
+and OCR indicators. `ASK_ALLOW_TEXT_CONTEXT=true` allows approved text-note
+passages in Anthropic Q&A. Image OCR is available through search and the local Q&A preview.
+To index attachments processed before passage indexing was enabled, run the worker
+with its normal database and object storage settings:
+
+```sh
+pintrail-worker backfill-pdf-search
+pintrail-worker backfill-image-search
+pintrail-worker backfill-text-search
+```
+
+These commands fill in missing search passages and preserve existing media
+and attachment status. Use `backfill-pdf-search --refresh` to add scanned
+pages to previously indexed mixed PDFs. A failed refresh preserves the
+existing index. The commands report attachments with no recovered text
+separately. Once the normal embedding worker runs, the saved passages become
+available for semantic search and Q&A.
+
 ## Request and response
 
 Use an existing reader bearer token or author session cookie, as for `/artifacts`.
@@ -145,13 +245,43 @@ cargo run -p pintrail-api --features semantic-search --locked
 
 For the isolated lab, explicitly set `DATABASE_URL` to
 `postgres://pintrail:pintrail@127.0.0.1:5434/pintrail_search_lab` and use its model
-cache. The lab already contains 58 seed artifacts and their BGE-base vectors.
-Its accounts/sessions are separate from the ordinary development database.
+cache. The lab guide initializes the UMass seed and its BGE-base vectors.
+Lab accounts and sessions are separate from the ordinary development database.
 The normal API object store must also be available: the API validates it at
 startup even though search itself does not read files.
 The default container build is unchanged. A container rollout will need an image
 built with the feature, the explicit environment setting and a persistent model
 cache; setting a variable in a Compose `.env` alone does not configure all of that.
+
+### Try Search and Ask Pintrail in Studio
+
+From `backend/`, initialize the [isolated search lab](../../libs/pintrail-embeddings/README.md#running-the-lab-from-wsl)
+and configure local object storage with the settings in `.env.example`.
+Start the local storage services with
+`docker compose -f compose.yml -f compose.dev.yml up -d minio minio-init`.
+For PDF and image attachments, install Poppler and Tesseract with English
+language data on the machine running the worker. The worker image includes them.
+
+```sh
+export DATABASE_URL=postgres://pintrail:pintrail@127.0.0.1:5434/pintrail_search_lab
+export EMBEDDING_MODEL=bge-base-en-v1.5
+export EMBEDDING_CACHE_DIR=.cache/pintrail-embeddings
+
+cargo run -p pintrail-api --features semantic-search --locked -- create-author reviewer@pintrail.local admin
+
+# Start these in separate terminals with the same database and model settings.
+SEARCH_EMBEDDINGS_ENABLED=true cargo run -p pintrail-worker --features semantic-search --locked
+SEARCH_ENABLED=true ASK_PROVIDER=preview COOKIE_SECURE=false BIND_ADDR=127.0.0.1:8080 \
+  cargo run -p pintrail-api --features semantic-search --locked
+```
+
+Sign in at `http://localhost:8080/studio/search`. Search for “secondhand
+clothes,” then switch to **Ask Pintrail** and try “What is the rainforest
+room?” Check that the supporting excerpt links to Durfee Conservatory. Ask
+where the campus fusion reactor is to check the insufficient-evidence state.
+Upload and approve a small PDF, a captioned photo, or a UTF-8 note on a lab
+artifact to try attachment citations. Use the full worker command above to
+process uploaded files.
 
 Migration `20261105000001_search_full_text.sql` adds the generated English word
 index to the normal core schema. API startup applies it automatically; CLI lab

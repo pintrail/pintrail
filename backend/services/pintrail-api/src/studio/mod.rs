@@ -6,6 +6,7 @@
 //! authenticated on the author tier: viewers browse, editors and admins write.
 //! Reuses admin::csrf and the artifacts coordinate-resolution query.
 
+mod ask;
 pub mod assets;
 pub mod finder;
 pub mod help;
@@ -13,6 +14,7 @@ pub mod preview;
 pub mod profile;
 pub mod review;
 pub mod routes;
+mod search;
 pub mod topics;
 pub mod trails;
 

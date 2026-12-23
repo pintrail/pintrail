@@ -18,6 +18,7 @@ pub struct AppState {
     pub storage: Storage,
     pub limiter: RateLimiter,
     pub search: Option<crate::search::SearchService>,
+    pub answers: Option<crate::ask::Provider>,
 }
 
 impl AppState {
@@ -52,6 +53,7 @@ impl AppState {
             storage,
             limiter: RateLimiter::new(),
             search: None,
+            answers: None,
         })
     }
 }

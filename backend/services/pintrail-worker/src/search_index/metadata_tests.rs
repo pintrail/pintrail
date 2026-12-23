@@ -1,6 +1,68 @@
 use super::*;
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn image_caption_jobs_follow_processing_and_preserve_ocr_passages(db: PgPool) {
+    let artifact = place(&db, "Rain garden").await;
+    let image: Uuid = sqlx::query_scalar(
+        "INSERT INTO attachments (artifact_id, kind, original_filename, original_mime_type,
+            original_storage_key, caption, status)
+         VALUES ($1, 'image', 'garden.png', 'image/png', 'garden.png', 'Collects roof runoff.', 'queued')
+         RETURNING id",
+    )
+    .bind(artifact)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    poll_once(&db, 100, 3, 300).await.unwrap();
+    let passages = "SELECT source_kind, content FROM search_documents
+                    WHERE attachment_id = $1 ORDER BY source_kind";
+    assert!(sqlx::query_as::<_, (String, String)>(passages)
+        .bind(image)
+        .fetch_all(&db)
+        .await
+        .unwrap()
+        .is_empty());
+
+    sqlx::query("UPDATE attachments SET status = 'processed' WHERE id = $1")
+        .bind(image)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO search_documents (artifact_id, attachment_id, source_kind, content, content_hash, is_ocr)
+         VALUES ($1, $2, 'image_ocr', 'Rain garden sign', $3, true)",
+    )
+    .bind(artifact).bind(image).bind("a".repeat(64)).execute(&db).await.unwrap();
+    poll_once(&db, 100, 3, 300).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(passages)
+            .bind(image)
+            .fetch_all(&db)
+            .await
+            .unwrap(),
+        [
+            ("image_caption".into(), "Collects roof runoff.".into()),
+            ("image_ocr".into(), "Rain garden sign".into()),
+        ]
+    );
+
+    sqlx::query("UPDATE attachments SET caption = NULL WHERE id = $1")
+        .bind(image)
+        .execute(&db)
+        .await
+        .unwrap();
+    poll_once(&db, 100, 3, 300).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(passages)
+            .bind(image)
+            .fetch_all(&db)
+            .await
+            .unwrap(),
+        [("image_ocr".into(), "Rain garden sign".into())]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn tag_moves_and_hard_topic_deletion_refresh_without_stale_terms(db: PgPool) {
     let a = place(&db, "First place").await;
     let b = place(&db, "Second place").await;

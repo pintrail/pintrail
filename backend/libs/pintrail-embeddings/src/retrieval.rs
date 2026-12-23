@@ -16,6 +16,11 @@ pub const HYBRID_RANKING_VERSION: &str = "semantic-first-v1";
 #[derive(Debug)]
 pub struct RetrievedArtifact {
     pub artifact_id: Uuid,
+    pub document_id: Uuid,
+    pub attachment_id: Option<Uuid>,
+    pub page_number: Option<i32>,
+    pub is_ocr: bool,
+    pub source_kind: String,
     pub name: String,
     pub is_topic: bool,
     pub snippet: String,
@@ -28,6 +33,11 @@ pub struct RetrievedArtifact {
 #[derive(sqlx::FromRow)]
 struct KeywordHit {
     artifact_id: Uuid,
+    document_id: Uuid,
+    attachment_id: Option<Uuid>,
+    page_number: Option<i32>,
+    is_ocr: bool,
+    source_kind: String,
     name: String,
     is_topic: bool,
     snippet: String,
@@ -39,6 +49,11 @@ pub fn from_semantic(hits: Vec<storage::Hit>) -> Vec<RetrievedArtifact> {
     hits.into_iter()
         .map(|hit| RetrievedArtifact {
             artifact_id: hit.artifact_id,
+            document_id: hit.document_id,
+            attachment_id: hit.attachment_id,
+            page_number: hit.page_number,
+            is_ocr: hit.is_ocr,
+            source_kind: hit.source_kind,
             name: hit.name,
             is_topic: hit.is_topic,
             snippet: hit.snippet,
@@ -128,18 +143,23 @@ async fn keywords(
             WHERE d.search_terms @@ i.query
             UNION
             SELECT d.id FROM search_documents d JOIN artifacts a ON a.id=d.artifact_id
-            WHERE $4 AND lower(regexp_replace(btrim(a.name),'[[:space:]]+',' ','g'))=$2
+            WHERE $4 AND d.source_kind = 'artifact'
+              AND lower(regexp_replace(btrim(a.name),'[[:space:]]+',' ','g'))=$2
         ), documents AS (
-            SELECT d.artifact_id, d.id AS document_id, a.name, a.is_topic,
-                   left(a.description,280) AS snippet,
-                   ($4 AND lower(regexp_replace(btrim(a.name),'[[:space:]]+',' ','g'))=$2) AS exact_name,
+            SELECT d.artifact_id, d.id AS document_id,
+                   d.attachment_id, d.source_kind, d.page_number, d.is_ocr, a.name, a.is_topic,
+                   left(CASE WHEN d.attachment_id IS NOT NULL THEN d.content ELSE a.description END,280) AS snippet,
+                   ($4 AND d.source_kind = 'artifact' AND lower(regexp_replace(btrim(a.name),'[[:space:]]+',' ','g'))=$2) AS exact_name,
                    (ts_rank_cd(d.search_terms,i.query,32)
                     + 2 * ts_rank_cd(to_tsvector('english',a.name),i.query,32))::float8 AS keyword_score
             FROM candidate_documents c JOIN search_documents d ON d.id=c.id
             JOIN artifacts a ON a.id=d.artifact_id CROSS JOIN input i
+            LEFT JOIN attachments f ON f.id=d.attachment_id
             WHERE artifact_is_published(a.id)
+              AND (d.attachment_id IS NULL OR f.status = 'processed')
+              AND (d.source_kind <> 'image_caption' OR d.caption_hash = search_caption_hash(f.caption))
         ), ranked_artifacts AS (
-            SELECT DISTINCT ON (artifact_id) artifact_id, name, is_topic, snippet, keyword_score, exact_name
+            SELECT DISTINCT ON (artifact_id) *
             FROM documents ORDER BY artifact_id, exact_name DESC, keyword_score DESC, document_id
         )
         SELECT * FROM ranked_artifacts ORDER BY exact_name DESC, keyword_score DESC, artifact_id LIMIT $3
@@ -159,6 +179,11 @@ pub async fn keyword_on(
         .into_iter()
         .map(|hit| RetrievedArtifact {
             artifact_id: hit.artifact_id,
+            document_id: hit.document_id,
+            attachment_id: hit.attachment_id,
+            page_number: hit.page_number,
+            is_ocr: hit.is_ocr,
+            source_kind: hit.source_kind,
             name: hit.name,
             is_topic: hit.is_topic,
             snippet: hit.snippet,
@@ -201,6 +226,11 @@ fn fuse(
             hit.artifact_id,
             RetrievedArtifact {
                 artifact_id: hit.artifact_id,
+                document_id: hit.document_id,
+                attachment_id: hit.attachment_id,
+                page_number: hit.page_number,
+                is_ocr: hit.is_ocr,
+                source_kind: hit.source_kind,
                 name: hit.name,
                 is_topic: hit.is_topic,
                 snippet: hit.snippet,
@@ -225,6 +255,11 @@ fn fuse(
                 hit.artifact_id,
                 RetrievedArtifact {
                     artifact_id: hit.artifact_id,
+                    document_id: hit.document_id,
+                    attachment_id: hit.attachment_id,
+                    page_number: hit.page_number,
+                    is_ocr: hit.is_ocr,
+                    source_kind: hit.source_kind,
                     name: hit.name,
                     is_topic: hit.is_topic,
                     snippet: hit.snippet,

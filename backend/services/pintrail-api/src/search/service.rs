@@ -1,6 +1,6 @@
 use sqlx::PgPool;
 
-use super::{SearchMode, SearchResponse};
+use super::{Retrieval, SearchMode, SearchResponse};
 use crate::error::{AppError, AppResult};
 
 #[cfg(feature = "semantic-search")]
@@ -86,9 +86,38 @@ impl SearchService {
         limit: i64,
         mode: SearchMode,
     ) -> AppResult<SearchResponse> {
+        self.retrieve(db, query, limit, mode, Retrieval::Artifacts)
+            .await
+    }
+
+    pub(super) async fn query_passages(
+        &self,
+        db: &PgPool,
+        question: String,
+        limit: i64,
+        source_kinds: &[&str],
+    ) -> AppResult<SearchResponse> {
+        self.retrieve(
+            db,
+            question,
+            limit,
+            SearchMode::Semantic,
+            Retrieval::Passages(source_kinds),
+        )
+        .await
+    }
+
+    async fn retrieve(
+        &self,
+        db: &PgPool,
+        query: String,
+        limit: i64,
+        mode: SearchMode,
+        retrieval: Retrieval<'_>,
+    ) -> AppResult<SearchResponse> {
         #[cfg(not(feature = "semantic-search"))]
         {
-            let _ = (db, query, limit, mode);
+            let _ = (db, query, limit, mode, retrieval);
             Err(AppError::ServiceUnavailable("search is not enabled"))
         }
         #[cfg(feature = "semantic-search")]
@@ -137,9 +166,19 @@ impl SearchService {
                 sqlx::query("SET LOCAL statement_timeout = '3s'")
                     .execute(&mut *tx)
                     .await?;
-                let hits = match mode {
-                    SearchMode::Keyword => retrieval::keyword_on(&mut tx, &query, limit).await,
-                    SearchMode::Semantic => storage::search_on(
+                let hits = match (mode, retrieval) {
+                    (SearchMode::Keyword, _) => retrieval::keyword_on(&mut tx, &query, limit).await,
+                    (_, Retrieval::Passages(source_kinds)) => storage::search_passages_on(
+                        &mut tx,
+                        &self.model,
+                        vector.as_deref().expect("semantic query vector"),
+                        limit,
+                        source_kinds,
+                        requested_attachment_phrase(&query).as_deref(),
+                    )
+                    .await
+                    .map(retrieval::from_semantic),
+                    (SearchMode::Semantic, _) => storage::search_on(
                         &mut tx,
                         &self.model,
                         vector.as_deref().expect("semantic query vector"),
@@ -147,7 +186,7 @@ impl SearchService {
                     )
                     .await
                     .map(retrieval::from_semantic),
-                    SearchMode::Hybrid => {
+                    (SearchMode::Hybrid, _) => {
                         retrieval::hybrid_on(
                             &mut tx,
                             &self.model,
@@ -164,6 +203,11 @@ impl SearchService {
                     .into_iter()
                     .map(|hit| SearchResult {
                         artifact_id: hit.artifact_id,
+                        document_id: hit.document_id,
+                        attachment_id: hit.attachment_id,
+                        page_number: hit.page_number,
+                        is_ocr: hit.is_ocr,
+                        source_kind: hit.source_kind,
                         name: hit.name,
                         is_topic: hit.is_topic,
                         snippet: hit.snippet,
@@ -188,6 +232,29 @@ impl SearchService {
             result
         }
     }
+}
+
+/// Preserve a short lookup or the subject of "What construction type does ...?"
+/// as an exact-text attachment cue. Broader questions use semantic retrieval.
+#[cfg(feature = "semantic-search")]
+fn requested_attachment_phrase(query: &str) -> Option<String> {
+    let lowered = query.trim_end_matches('?').to_lowercase();
+    let words: Vec<_> = lowered.split_whitespace().collect();
+    let phrase = match words.as_slice() {
+        ["what" | "which", rest @ ..] => {
+            let verb = rest.iter().position(|word| {
+                matches!(*word, "is" | "are" | "was" | "were" | "does" | "do" | "did")
+            })?;
+            &rest[..verb]
+        }
+        ["how" | "why" | "when" | "where" | "who", ..] => return None,
+        words => words,
+    };
+    ((2..=5).contains(&phrase.len())
+        && phrase
+            .iter()
+            .all(|word| word.chars().all(char::is_alphanumeric)))
+    .then(|| phrase.join(" "))
 }
 
 #[cfg(feature = "semantic-search")]

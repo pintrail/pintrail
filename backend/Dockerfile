@@ -105,11 +105,12 @@ USER root
 
 # The media pipeline shells out to these rather than linking them:
 #   libheif-examples -> heif-convert, for iPhone HEIC photos
-#   poppler-utils    -> pdftoppm, for PDF page-1 thumbnails
+#   poppler-utils    -> pdftoppm and pdftotext, for PDF previews and search
+#   tesseract-ocr    -> English OCR for scanned PDF pages and images
 # Missing either turns every upload of that kind into a failed attachment with
 # "is libheif installed in this image?" on the row.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libheif-examples poppler-utils \
+    && apt-get install -y --no-install-recommends libheif-examples poppler-utils tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 USER pintrail

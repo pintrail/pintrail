@@ -1,6 +1,19 @@
 use super::*;
 use pintrail_embeddings::test_provider::DeterministicProvider;
 
+#[test]
+fn a_specific_question_keeps_its_requested_phrase() {
+    assert_eq!(
+        requested_attachment_phrase("What construction type does the WoodWorks case study list?")
+            .as_deref(),
+        Some("construction type")
+    );
+    assert_eq!(
+        requested_attachment_phrase("What is the rainforest room?"),
+        None
+    );
+}
+
 struct BlockingProvider {
     inner: DeterministicProvider,
     started: Option<tokio::sync::oneshot::Sender<()>>,

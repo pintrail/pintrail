@@ -1,4 +1,13 @@
 {% from "studio_macros.html" import help, who %}
+{% set editing_draft = can_edit and a.status == "draft" %}
+{% macro sources_card(id) %}
+<div class="card" id="links"
+     hx-get="/studio/artifacts/{{ id }}/links"
+     hx-trigger="load"
+     hx-swap="innerHTML">
+  <p class="hint">Loading sources…</p>
+</div>
+{% endmacro %}
 {# Artifact detail. Swapped into #detail on selection, or wrapped in page.html
    for a direct load. #}
 <div class="card">
@@ -44,33 +53,22 @@
   {% endif %}
 </div>
 
-{% if can_edit and a.status == "draft" %}
-{% set done_desc = a.description != "" %}
-{% set done_kind = a.is_topic or a.kind != "other" %}
-{% set done_links = a.link_count > 0 %}
-{% set done_media = a.media_count > 0 %}
-{% set done_linked = a.linked_count > 0 %}
-{% if just_created or not (done_desc and done_kind and done_links and (done_media or a.is_topic) and (done_linked or not a.is_topic)) %}
+{% if editing_draft %}
 <div class="card next-steps{{ ' just-created' if just_created }}">
-  <h3>{% if just_created %}Created. Next, fill it in{% else %}Finish this {{ "topic" if a.is_topic else "artifact" }}{% endif %}{{ help("adding-an-artifact", "What a finished artifact has, before you submit it for review", "step-2-fill-it-in") }}</h3>
-  <ul class="checklist">
-    <li class="{{ 'done' if done_desc }}"><span class="tick" aria-hidden="true"></span>
-      <span>A <strong>description</strong>{% if not a.is_topic %}, a <strong>kind</strong>,{% endif %} and <strong>tags</strong>
-      {% if not done_desc or not done_kind %}<button class="btn-sm" hx-get="/studio/artifacts/{{ a.id }}/edit" hx-target="#detail">Edit</button>{% endif %}</span></li>
-    <li class="{{ 'done' if done_links }}"><span class="tick" aria-hidden="true"></span>
-      <span>At least one <strong>source link</strong> <a href="#links">below</a></span></li>
-    {% if a.is_topic %}
-    <li class="{{ 'done' if done_linked }}"><span class="tick" aria-hidden="true"></span>
-      <span>The <strong>artifacts</strong> this topic is about, under <a href="#topic-artifacts">Linked artifacts</a></span></li>
-    {% else %}
-    <li class="{{ 'done' if done_media }}"><span class="tick" aria-hidden="true"></span>
-      <span>A <strong>photo</strong> you took, under <a href="#attachments">Media</a></span></li>
-    {% endif %}
-    <li><span class="tick" aria-hidden="true"></span>
-      <span>Then <strong>Submit for review</strong>, just below</span></li>
-  </ul>
+  <h2>{% if just_created %}Draft created{% else %}Finish your draft{% endif %}</h2>
+  {% if not a.description|trim %}
+  <p>Start with a short description of what it is, why it matters, and what someone should look for. Use your own words.</p>
+  {% else %}
+  <p>Add links to the pages you used to check your facts. When the description and sources are ready, submit the draft for review.</p>
+  {% endif %}
+  <div class="row">
+    <a class="btn btn-sm{% if not a.description|trim %} btn-primary{% endif %}" href="/studio/artifacts/{{ a.id }}/edit"
+       hx-get="/studio/artifacts/{{ a.id }}/edit" hx-target="#detail">{{ "Edit description" if a.description|trim else "Add description" }}</a>
+    <a class="btn btn-sm" href="#links">Add a source</a>
+    <a class="btn btn-sm" href="#artifact-review">Go to review</a>
+  </div>
 </div>
-{% endif %}
+{{ sources_card(a.id) }}
 {% endif %}
 
 {% include "studio_review_card.html" %}
@@ -106,11 +104,7 @@
 </div>
 {% endif %}
 
-<div class="card" id="links"
-     hx-get="/studio/artifacts/{{ a.id }}/links"
-     hx-trigger="load"
-     hx-swap="innerHTML">
-</div>
+{% if not editing_draft %}{{ sources_card(a.id) }}{% endif %}
 
 <div class="card" id="attachments"
      hx-get="/studio/artifacts/{{ a.id }}/attachments"

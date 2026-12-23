@@ -42,6 +42,8 @@ pub(super) fn environment() -> Environment<'static> {
         ("studio_login.html", include_str!("templates/login.html")),
         ("studio_page.html", include_str!("templates/page.html")),
         ("studio_finder.html", include_str!("templates/finder.html")),
+        ("studio_search.html", include_str!("templates/search.html")),
+        ("studio_ask.html", include_str!("templates/ask.html")),
         (
             "studio_finder_frame.html",
             include_str!("templates/finder_frame.html"),
@@ -143,6 +145,11 @@ pub fn router() -> Router<AppState> {
         .route("/studio/logout", post(logout))
         .route("/studio/password", get(password_form).post(password_submit))
         .route("/studio/welcome", get(welcome))
+        .route("/studio/search", get(super::search::page))
+        .route(
+            "/studio/ask",
+            get(super::ask::page).post(super::ask::submit),
+        )
         .route("/studio/artifacts/new", get(new_form))
         .route("/studio/artifacts", post(create))
         .route("/studio/artifacts/{id}", get(detail).post(update))
@@ -150,6 +157,10 @@ pub fn router() -> Router<AppState> {
         .route("/studio/artifacts/{id}/delete", post(remove))
         .route("/studio/artifacts/{id}/attachments", get(attachments))
         .route("/studio/attachments/{id}/delete", post(delete_attachment))
+        .route(
+            "/studio/attachments/{id}/caption",
+            post(save_attachment_caption),
+        )
         .route("/studio/map", get(map_view))
         .route("/studio/artifacts/{id}/links", get(links).post(add_link))
         .route("/studio/artifacts/{id}/links/order", post(reorder_links))
@@ -1138,6 +1149,38 @@ async fn remove(
     Ok(([("HX-Trigger", "refresh-tree")], body).into_response())
 }
 
+#[derive(Deserialize)]
+struct CaptionForm {
+    caption: String,
+    csrf_token: String,
+}
+
+async fn save_attachment_caption(
+    author: AuthenticatedAuthor,
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(id): Path<Uuid>,
+    Form(form): Form<CaptionForm>,
+) -> AppResult<axum::response::Redirect> {
+    require_editor(&author.0)?;
+    require_csrf(&jar, &form.csrf_token)?;
+    let caption = form.caption.trim();
+    let row = crate::attachments::routes::patch_attachment(
+        &state,
+        &author.0,
+        id,
+        crate::attachments::model::UpdateAttachmentRequest {
+            caption: Some((!caption.is_empty()).then(|| caption.to_owned())),
+            position: None,
+        },
+    )
+    .await?;
+    Ok(axum::response::Redirect::to(&format!(
+        "/studio/artifacts/{}#attachments",
+        row.artifact_id
+    )))
+}
+
 async fn delete_attachment(
     author: AuthenticatedAuthor,
     State(state): State<AppState>,
@@ -1697,10 +1740,6 @@ struct Detail {
     row: DetailRow,
     children: Vec<serde_json::Value>,
     tags: Vec<String>,
-    /// How much has been added, for the "finish this artifact" checklist.
-    link_count: i64,
-    media_count: i64,
-    linked_count: i64,
 }
 
 impl Detail {
@@ -1729,9 +1768,6 @@ impl Detail {
             "reviewed_by": self.row.reviewed_by.and_then(|id| self.people.get(&id)),
             "review_note": self.row.review_note,
             "is_topic": self.row.is_topic,
-            "link_count": self.link_count,
-            "media_count": self.media_count,
-            "linked_count": self.linked_count,
         }))
     }
 }
@@ -1779,23 +1815,11 @@ async fn load_detail(state: &AppState, id: Uuid) -> AppResult<Detail> {
         .flatten()
         .collect();
     let people = super::profile::load_people(&state.db, &ids).await?;
-    let (link_count, media_count, linked_count): (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM artifact_links WHERE artifact_id = $1), \
-                (SELECT count(*) FROM attachments WHERE artifact_id = $1 AND status <> 'pending_upload'), \
-                (SELECT count(*) FROM artifact_topics l JOIN artifacts a ON a.id = l.artifact_id \
-                 WHERE l.topic_id = $1 AND a.deleted_at IS NULL)",
-    )
-    .bind(id)
-    .fetch_one(&state.db)
-    .await?;
     Ok(Detail {
         people,
         row,
         children,
         tags,
-        link_count,
-        media_count,
-        linked_count,
     })
 }
 

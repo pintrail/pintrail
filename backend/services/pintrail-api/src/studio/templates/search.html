@@ -1,0 +1,86 @@
+<section class="artifact-search" hx-history="false" aria-labelledby="search-heading">
+  <nav class="discover-tabs" aria-label="Find campus information">
+    <a href="/studio/search" aria-current="page">Search</a>
+    {% if ask_enabled %}
+    <a href="{{ ask_url }}" hx-get="{{ ask_url }}" hx-target="#detail" hx-push-url="true">Ask Pintrail</a>
+    {% endif %}
+  </nav>
+
+  <div class="card discover-compose">
+    <h1 id="search-heading">Find something on campus</h1>
+    <p class="subtitle">Search published places, topics, and their attached sources.</p>
+    {% if enabled %}
+    <form action="/studio/search" method="get" hx-get="/studio/search" hx-target="#detail"
+          hx-swap="innerHTML" hx-push-url="true" hx-sync="closest .artifact-search:replace" hx-disabled-elt="find button">
+      <label class="discover-label" for="artifact-search-q">What are you looking for?</label>
+      <div class="search-submit">
+        <input type="search" id="artifact-search-q" name="q" value="{{ q }}" required maxlength="4096"
+               placeholder="A place, a feature, or a question">
+        <button type="submit" class="btn-primary">Search</button>
+      </div>
+      <details class="search-options" {% if mode != "semantic" %}open{% endif %}>
+        <summary>Search options</summary>
+        <label class="discover-mode" for="artifact-search-mode">Match by
+          <select id="artifact-search-mode" name="mode">
+            <option value="semantic" {% if mode == "semantic" %}selected{% endif %}>Meaning (default)</option>
+            <option value="keyword" {% if mode == "keyword" %}selected{% endif %}>Exact terms</option>
+            <option value="hybrid" {% if mode == "hybrid" %}selected{% endif %}>Meaning and terms</option>
+          </select>
+        </label>
+      </details>
+      <p class="search-progress" role="status">Searching published sources…</p>
+    </form>
+    {% if results is none and not error %}
+    <div class="discover-examples">
+      <span>Try a search</span>
+      <a href="/studio/search?q=Where+can+I+buy+secondhand+clothes%3F" hx-get="/studio/search?q=Where+can+I+buy+secondhand+clothes%3F" hx-target="#detail" hx-push-url="true">Secondhand clothes</a>
+      <a href="/studio/search?q=Places+that+help+prevent+flooding" hx-get="/studio/search?q=Places+that+help+prevent+flooding" hx-target="#detail" hx-push-url="true">Places that prevent flooding</a>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="flash">Search is unavailable. You can still find entries by name or tag in the artifact list.</p>
+    {% endif %}
+  </div>
+
+  {% if error %}
+  <p class="flash err" role="alert" tabindex="-1" data-discover-result>{{ error }}</p>
+  {% elif results is not none %}
+  <section class="search-results" aria-labelledby="search-results-heading">
+    <div class="discover-results-head">
+      <h2 id="search-results-heading" tabindex="-1" data-discover-result>{% if results %}{{ results|length }} {{ "match" if results|length == 1 else "matches" }}{% else %}No matching artifacts{% endif %}</h2>
+      {% if ask_enabled and results %}
+      <a class="discover-action" href="{{ ask_url }}" hx-get="{{ ask_url }}" hx-target="#detail" hx-push-url="true">Ask about this search</a>
+      {% endif %}
+    </div>
+    {% if results %}
+    <ol class="search-results-list">
+      {% for hit in results %}
+      <li class="card search-result" data-search-result>
+        <div class="source-types">
+          <span class="search-type">{{ "Topic" if hit.is_topic else "Artifact" }}</span>
+          {% if hit.source_kind == "pdf" %}<span class="search-type">PDF · Page {{ hit.page_number }}</span>
+          {% elif hit.source_kind == "image_caption" %}<span class="search-type">Image caption</span>
+          {% elif hit.source_kind == "text" %}<span class="search-type">Text note</span>{% endif %}
+          {% if hit.is_ocr %}<span class="search-type">OCR text</span>{% endif %}
+        </div>
+        <h3><a href="/studio/artifacts/{{ hit.artifact_id }}">{{ hit.name }}</a></h3>
+        {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
+        {% if hit.source_kind == "pdf" and hit.page_number %}
+        <a class="discover-action" href="/attachments/{{ hit.attachment_id }}/pdf/{{ hit.page_number }}">Open PDF at page {{ hit.page_number }}</a>
+        {% elif hit.source_kind in ["image_caption", "image_ocr"] %}
+        <a class="discover-action" href="/attachments/{{ hit.attachment_id }}/image">Open image</a>
+        {% elif hit.source_kind == "text" %}
+        <a class="discover-action" href="/attachments/{{ hit.attachment_id }}/text">Open text note</a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <div class="card discover-empty">
+      <p>Try a building name, a shorter phrase, or a different option under Search options.</p>
+      {% if ask_enabled %}<a class="discover-action" href="{{ ask_url }}" hx-get="{{ ask_url }}" hx-target="#detail" hx-push-url="true">Try asking a question</a>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+</section>

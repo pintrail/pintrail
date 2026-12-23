@@ -22,6 +22,135 @@ async fn document(db: &PgPool, name: &str, body: &str, status: &str) -> storage:
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn answer_retrieval_keeps_the_requested_pdf_passage(db: PgPool) {
+    storage::migrate(&db).await.unwrap();
+    let model = test_model();
+    let artifact = document(&db, "Design building", "A teaching building.", "approved").await;
+    let attachment: Uuid = sqlx::query_scalar(
+        "INSERT INTO attachments (artifact_id, kind, original_filename, original_mime_type,
+             original_storage_key, status)
+         VALUES ($1, 'pdf', 'report.pdf', 'application/pdf', 'original.pdf', 'processed')
+         RETURNING id",
+    )
+    .bind(artifact.artifact_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    for (page, content, vector) in [
+        (2, "CONSTRUCTION TYPE: IV", [0.0, 1.0, 0.0]),
+        (
+            6,
+            "Exposed mass timber and construction type",
+            [1.0, 0.0, 0.0],
+        ),
+    ] {
+        let document: storage::Document = sqlx::query_as(
+            "INSERT INTO search_documents (artifact_id, attachment_id, source_kind,
+                page_number, chunk_index, content, content_hash)
+             VALUES ($1, $2, 'pdf', $3, $3, $4, $5)
+             RETURNING id, artifact_id, content, content_hash",
+        )
+        .bind(artifact.artifact_id)
+        .bind(attachment)
+        .bind(page)
+        .bind(content)
+        .bind("a".repeat(64))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        storage::save(&db, &document, &model, &vector)
+            .await
+            .unwrap();
+    }
+    let mut conn = db.acquire().await.unwrap();
+    let query = [1.0, 0.0, 0.0];
+    let semantic = storage::search_on(&mut conn, &model, &query, 5)
+        .await
+        .unwrap();
+    assert_eq!(semantic.len(), 1);
+    assert_eq!(semantic[0].page_number, Some(6));
+    let sources = storage::search_passages_on(
+        &mut conn,
+        &model,
+        &query,
+        5,
+        &["artifact", "image_caption", "pdf"],
+        Some("construction type"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].page_number, Some(2));
+    assert_eq!(sources[1].page_number, Some(6));
+    let descriptions_only = storage::search_passages_on(
+        &mut conn,
+        &model,
+        &query,
+        5,
+        &["artifact", "image_caption"],
+        Some("construction type"),
+    )
+    .await
+    .unwrap();
+    assert!(descriptions_only.is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn image_ocr_evidence_requires_the_local_source_scope(db: PgPool) {
+    storage::migrate(&db).await.unwrap();
+    let model = test_model();
+    let artifact = document(&db, "Campus sign", "A doorway.", "approved").await;
+    let attachment: Uuid = sqlx::query_scalar(
+        "INSERT INTO attachments (artifact_id, kind, original_filename, original_mime_type,
+             original_storage_key, status)
+         VALUES ($1, 'image', 'sign.png', 'image/png', 'sign.png', 'processed') RETURNING id",
+    )
+    .bind(artifact.artifact_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let image: storage::Document = sqlx::query_as(
+        "INSERT INTO search_documents (artifact_id, attachment_id, source_kind, content, content_hash, is_ocr)
+         VALUES ($1, $2, 'image_ocr', 'Accessible entrance', $3, true)
+         RETURNING id, artifact_id, content, content_hash",
+    )
+    .bind(artifact.artifact_id)
+    .bind(attachment)
+    .bind("a".repeat(64))
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let vector = [1.0, 0.0, 0.0];
+    storage::save(&db, &image, &model, &vector).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+
+    let local = storage::search_passages_on(
+        &mut conn,
+        &model,
+        &vector,
+        5,
+        &["artifact", "pdf", "image_caption", "image_ocr", "text"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].attachment_id, Some(attachment));
+    assert!(local[0].is_ocr);
+    let claude = storage::search_passages_on(
+        &mut conn,
+        &model,
+        &vector,
+        5,
+        &["artifact", "pdf", "image_caption"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(claude.is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn keywords_rank_exact_names_and_follow_text_updates_without_vectors(db: PgPool) {
     let exact = document(
         &db,
