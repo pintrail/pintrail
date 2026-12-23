@@ -137,10 +137,65 @@
     .flash.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
     .flash.err { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 
+    .artifact-search { min-width: 0; max-width: 54rem; margin: 0 auto; overflow-wrap: anywhere; }
+    .search-nav { display: block; text-align: center; margin-bottom: .6rem; }
+    .discover-tabs { display: flex; gap: .25rem; border: 1px solid var(--line); background: var(--chip); width: fit-content; padding: .25rem; border-radius: .8rem; margin-bottom: 1rem; }
+    .discover-tabs a { color: var(--muted); border-radius: .55rem; padding: .5rem .9rem; font-size: .9rem; font-weight: 650; text-align: center; }
+    .discover-tabs a[aria-current] { color: var(--ink); background: var(--panel); box-shadow: var(--shadow); }
+    .discover-tabs a:hover { color: var(--ink); }
+    .discover-compose { padding: clamp(1rem, 3vw, 1.8rem); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, var(--panel)), var(--panel) 64%); }
+    .discover-compose h1 { font-size: clamp(1.6rem, 4vw, 2.35rem); line-height: 1.15; margin-bottom: .5rem; }
+    .discover-compose .subtitle { max-width: 48ch; margin-bottom: 1.3rem; }
+    .discover-label { display: block; margin-bottom: .4rem; font-size: .9rem; font-weight: 650; }
+    .search-submit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+    .search-submit input, .discover-compose textarea { background: var(--panel); padding: .75rem; }
+    .discover-compose textarea { display: block; min-height: 4.5rem; }
+    .discover-compose button { min-height: 2.75rem; }
+    .discover-ask-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin-top: .6rem; }
+    .discover-examples { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin-top: 1rem; color: var(--muted); font-size: .82rem; }
+    .discover-examples a { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: .36rem .68rem; }
+    .discover-examples a:hover { border-color: var(--accent); }
+    .search-options { margin-top: .85rem; }
+    .search-options summary, .answer-evidence summary { cursor: pointer; font-size: .86rem; color: var(--muted); width: fit-content; }
+    .discover-mode { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .45rem; font-size: .87rem; }
+    .discover-mode select { width: auto; max-width: 100%; }
+    .search-progress { display: none; }
+    .htmx-request .search-progress { display: block; color: var(--muted); margin: .45rem 0 0; font-size: .85rem; }
+    .discover-compose button:disabled { opacity: .7; cursor: wait; }
+    .discover-results-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem .8rem; margin-bottom: .6rem; }
+    .search-results h2 { font-size: 1.05rem; margin: 0; }
+    .search-results .discover-evidence-title { margin: 1rem 0 .6rem; }
+    .search-results-list { list-style: none; display: grid; gap: .65rem; margin: 0; padding: 0; }
+    .search-result { margin: 0; padding: .95rem 1.05rem; }
+    .search-result h3 { font-size: 1.1rem; text-transform: none; letter-spacing: normal; margin: .35rem 0 0; color: var(--ink); }
+    .search-result h3 a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: .2em; }
+    .search-result h3 a:hover { color: var(--accent); }
+    .search-result p, .discover-empty p { margin: .45rem 0 .2rem; }
+    .source-types { display: flex; flex-wrap: wrap; gap: .35rem; }
+    .search-type { color: var(--muted); background: var(--chip); border-radius: .35rem; padding: .12rem .42rem; font-size: .75rem; font-weight: 550; }
+    .discover-action { display: inline-block; margin-top: .45rem; text-decoration: underline; text-underline-offset: .18em; font-size: .88rem; font-weight: 650; }
+    .discover-answer { border-left: 3px solid var(--accent); margin: 0; }
+    .answer-text { white-space: pre-line; font-size: 1.04rem; line-height: 1.65; margin: .5rem 0 0; }
+    .answer-evidence { margin-top: .55rem; }
+    .search-result blockquote { margin: .4rem 0 0; padding: .5rem .75rem; background: var(--bg); border-left: 2px solid var(--line); border-radius: 0 .4rem .4rem 0; }
+    .artifact-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    [data-discover-result] { scroll-margin-top: 5.25rem; }
+    @media (max-width: 480px) {
+      .discover-tabs { width: 100%; }
+      .discover-tabs a { flex: 1 1 0; }
+      .search-submit { grid-template-columns: minmax(0, 1fr); }
+    }
+
     .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .8rem; }
     .thumb { border: 1px solid var(--line); border-radius: .55rem; overflow: hidden; background: var(--bg); }
     .thumb img { width: 100%; height: 110px; object-fit: cover; display: block; }
     .thumb .cap { padding: .4rem .5rem; font-size: .78rem; }
+    .upload-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    label:has(> .upload-input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .photo-caption { padding: .25rem .5rem .5rem; font-size: .8rem; }
+    .photo-caption summary { color: var(--accent); cursor: pointer; }
+    .photo-caption form { display: grid; gap: .35rem; margin-top: .4rem; }
+    .photo-caption small { color: var(--muted); }
     .thumb .st { padding: .2rem .5rem .5rem; font-size: .72rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
     .st.processing { color: var(--accent); }
     .st.failed { color: var(--danger); }
@@ -336,13 +391,9 @@
     .trail-map { height: 300px; margin-bottom: 1rem; }
     .next-steps { border-left: 4px solid var(--accent); }
     .next-steps.just-created { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
-    .checklist { list-style: none; margin: .25rem 0 0; padding: 0; display: grid; gap: .45rem; }
-    .checklist li { display: flex; gap: .55rem; align-items: baseline; }
-    .checklist li .btn-sm { margin-left: .4rem; }
-    .checklist .tick { flex: 0 0 auto; width: 1rem; height: 1rem; border: 2px solid var(--line); border-radius: 50%; transform: translateY(.15rem); }
-    .checklist li.done { color: var(--muted); }
-    .checklist li.done strong { font-weight: 500; }
-    .checklist li.done .tick { background: var(--ok); border-color: var(--ok); }
+    .next-steps h2 { margin: 0; font-size: 1.1rem; }
+    .next-steps p { margin: .4rem 0 .85rem; }
+    #links, #artifact-review { scroll-margin-top: 5rem; }
     /* Help: the "?" buttons, the floating tip, the panel, and the manual. */
     .help-btn { display: inline-flex; align-items: center; gap: .3rem; }
     .help-q { width: 1.15rem; height: 1.15rem; padding: 0; border-radius: 50%; font: 700 .72rem/1 system-ui, sans-serif;
@@ -498,6 +549,7 @@
         <button class="btn-sm" hx-get="/studio/trails" hx-target="#detail" hx-push-url="true" data-tip="Walks through artifacts, in order">Trails</button>
         <button class="btn-sm" hx-get="/studio/topics" hx-target="#detail" hx-push-url="true" data-tip="Shared pages many artifacts link to">Topics</button>
       </nav>
+      <a class="btn btn-sm search-nav" href="/studio/search" hx-get="/studio/search" hx-target="#detail" hx-push-url="true" data-nav-close>Search published artifacts</a>
       {% if is_admin %}
       <div class="admin-links">
         <button class="btn-sm" hx-get="/studio/review" hx-target="#detail" hx-push-url="true">Review

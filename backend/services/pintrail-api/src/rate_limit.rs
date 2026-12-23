@@ -51,6 +51,7 @@ pub const LOGIN_PER_IP: Quota = Quota::new(30, 900);
 pub const EMAIL_TRIGGER_PER_IP: Quota = Quota::new(5, 900);
 /// Authenticated search requests per account, counted separately per replica.
 pub const SEARCH_PER_ACCOUNT: Quota = Quota::new(60, 60);
+pub const ASK_PER_ACCOUNT: Quota = Quota::new(10, 60);
 
 #[derive(Debug, Default)]
 struct Bucket {

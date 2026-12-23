@@ -55,6 +55,15 @@ fn default_limit() -> u32 {
 #[derive(Debug, Serialize)]
 pub struct SearchResult {
     pub artifact_id: Uuid,
+    #[serde(skip)]
+    pub document_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_number: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_ocr: bool,
+    pub source_kind: String,
     pub name: String,
     pub is_topic: bool,
     pub snippet: String,
@@ -86,13 +95,60 @@ async fn search(
             "provide q, optional limit from 1 to 20, and mode keyword, semantic or hybrid".into(),
         )
     })?;
-    let query = params.q.trim();
+    Ok(Json(
+        run_search(&state, &identity, &params.q, params.limit, params.mode).await?,
+    ))
+}
+
+/// Shared by the JSON endpoint and the Studio search page.
+pub(crate) async fn run_search(
+    state: &AppState,
+    identity: &Identity,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+) -> AppResult<SearchResponse> {
+    run(state, identity, query, limit, mode, Retrieval::Artifacts).await
+}
+
+pub(crate) async fn run_passage_search(
+    state: &AppState,
+    identity: &Identity,
+    question: &str,
+    source_kinds: &[&str],
+) -> AppResult<SearchResponse> {
+    run(
+        state,
+        identity,
+        question,
+        5,
+        SearchMode::Semantic,
+        Retrieval::Passages(source_kinds),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Retrieval<'a> {
+    Artifacts,
+    Passages(&'a [&'a str]),
+}
+
+async fn run(
+    state: &AppState,
+    identity: &Identity,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+    retrieval: Retrieval<'_>,
+) -> AppResult<SearchResponse> {
+    let query = query.trim();
     if query.is_empty() || query.len() > 4096 {
         return Err(AppError::BadRequest(
             "q must contain text and be at most 4096 UTF-8 bytes".into(),
         ));
     }
-    if !(1..=20).contains(&params.limit) {
+    if !(1..=20).contains(&limit) {
         return Err(AppError::BadRequest("limit must be from 1 to 20".into()));
     }
     let service = state
@@ -103,16 +159,18 @@ async fn search(
         &format!("search:{:?}:{}", identity.owner_type(), identity.id()),
         SEARCH_PER_ACCOUNT,
     )?;
-    Ok(Json(
-        service
-            .query(
-                &state.db,
-                query.to_owned(),
-                i64::from(params.limit),
-                params.mode,
-            )
-            .await?,
-    ))
+    match retrieval {
+        Retrieval::Artifacts => {
+            service
+                .query(&state.db, query.to_owned(), i64::from(limit), mode)
+                .await
+        }
+        Retrieval::Passages(source_kinds) => {
+            service
+                .query_passages(&state.db, query.to_owned(), i64::from(limit), source_kinds)
+                .await
+        }
+    }
 }
 
 #[cfg(all(test, feature = "semantic-search"))]

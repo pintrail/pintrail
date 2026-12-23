@@ -21,6 +21,7 @@ async fn state(db: &PgPool, search: Option<SearchService>) -> AppState {
         mailer: "log".into(),
         trust_proxy_headers: false,
         search_enabled: search.is_some(),
+        ask_preview_enabled: false,
         s3_endpoint: Some("http://127.0.0.1:9".into()),
         s3_public_endpoint: None,
         s3_region: "us-east-1".into(),
@@ -47,6 +48,7 @@ async fn state(db: &PgPool, search: Option<SearchService>) -> AppState {
         settings,
         storage,
         search,
+        answers: None,
         mailer: Arc::new(crate::mail::LogMailer),
         limiter: crate::rate_limit::RateLimiter::new(),
     }
@@ -412,4 +414,161 @@ async fn mode_selection_and_hybrid_exact_names_are_exposed_over_http(db: PgPool)
             assert_eq!(body["score_kind"], "semantic_first_fusion");
         }
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn studio_shows_two_results_while_api_accepts_larger_limits(db: PgPool) {
+    storage::migrate(&db).await.unwrap();
+    let state = state(
+        &db,
+        Some(SearchService::from_provider(DeterministicProvider::default()).unwrap()),
+    )
+    .await;
+    let token = Uuid::new_v4().to_string();
+    sqlx::query(
+        "WITH author AS (
+            INSERT INTO authors(email,password_hash,role,full_name)
+            VALUES ('studio@example.test','unused','viewer','Studio Test') RETURNING id
+        )
+        INSERT INTO author_sessions(author_id,token_hash,expires_at)
+        SELECT id,$1,now()+interval '1 hour' FROM author",
+    )
+    .bind(crate::crypto::hash_token(&token))
+    .execute(&db)
+    .await
+    .unwrap();
+    for name in ["Solar North", "Solar South", "Solar East"] {
+        document(&db, name, "approved", "Solar panels", false).await;
+    }
+
+    let app = crate::router(state);
+    let cookie = format!("{}={token}", crate::authors::auth::SESSION_COOKIE);
+    let studio = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/studio/search?q=solar&mode=keyword")
+                .header("Cookie", &cookie)
+                .header("HX-Request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(studio.status(), StatusCode::OK);
+    let html = to_bytes(studio.into_body(), 60_000).await.unwrap();
+    let html = std::str::from_utf8(&html).unwrap();
+    assert_eq!(html.matches(" data-search-result").count(), 2);
+
+    let api = app
+        .oneshot(
+            Request::builder()
+                .uri("/search?q=solar&mode=keyword&limit=3")
+                .header("Cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(api.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(body["count"], 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn ask_uses_current_approved_descriptions_and_can_abstain(db: PgPool) {
+    storage::migrate(&db).await.unwrap();
+    let mut provider = DeterministicProvider::default();
+    let question = "What is the rainforest room?";
+    let vector = provider
+        .embed(&[question], InputKind::Query)
+        .unwrap()
+        .remove(0);
+    let evidence = "The rainforest room is inside the conservatory.";
+    let description = format!("{}\n\n{evidence}", "Background note. ".repeat(25));
+    let public = document(&db, "Conservatory", "approved", &description, false).await;
+    let draft = document(
+        &db,
+        "Private draft",
+        "draft",
+        "The rainforest room belongs to the private draft.",
+        false,
+    )
+    .await;
+    for doc in [&public, &draft] {
+        storage::save(&db, doc, provider.model_info(), &vector)
+            .await
+            .unwrap();
+    }
+    let mut state = state(&db, Some(SearchService::from_provider(provider).unwrap())).await;
+    state.answers = Some(crate::ask::Provider::Preview);
+    let (_, auth) = reader(&db).await;
+    let app = crate::router(state);
+    let ask = |question: &str| {
+        app.clone().oneshot(
+            Request::post("/ask")
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"question":question}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let response = ask(question).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(body["status"], "answered");
+    assert_eq!(body["answer"], evidence);
+    assert_eq!(
+        body["citations"],
+        serde_json::json!([{"artifact_id":public.artifact_id,"name":"Conservatory","quote":evidence}])
+    );
+
+    let greenhouse_text = "The research greenhouse has ten growing rooms.";
+    let greenhouse = document(
+        &db,
+        "Research Greenhouse",
+        "approved",
+        greenhouse_text,
+        false,
+    )
+    .await;
+    let response = ask("Compare Conservatory vs Research Greenhouse")
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let comparison: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(comparison["status"], "answered");
+    assert_eq!(
+        comparison["citations"][0]["artifact_id"],
+        public.artifact_id.to_string()
+    );
+    assert_eq!(
+        comparison["citations"][1],
+        serde_json::json!({"artifact_id":greenhouse.artifact_id,"name":"Research Greenhouse","quote":greenhouse_text})
+    );
+
+    let response = ask("Compare Conservatory vs Private draft").await.unwrap();
+    let comparison: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(comparison["status"], "insufficient_evidence");
+    assert_eq!(comparison["citations"], serde_json::json!([]));
+
+    sqlx::query("UPDATE artifacts SET status='draft' WHERE id=$1")
+        .bind(public.artifact_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let response = ask(question).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"status":"insufficient_evidence","answer":null,"citations":[]})
+    );
 }

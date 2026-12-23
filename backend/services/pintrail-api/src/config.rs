@@ -26,6 +26,8 @@ pub struct Settings {
     /// Requires the semantic-search build feature and explicitly installed
     /// vector schema. Off until the database rollout is reviewed.
     pub search_enabled: bool,
+    /// Enables the local, extractive Q&A preview when search is configured.
+    pub ask_preview_enabled: bool,
 
     /// Object storage. `s3_endpoint` is None for real S3 and set for MinIO.
     pub s3_endpoint: Option<String>,
@@ -82,6 +84,7 @@ impl Settings {
             mailer: optional("MAILER", "log"),
             trust_proxy_headers: parsed("TRUST_PROXY_HEADERS", false)?,
             search_enabled: parsed("SEARCH_ENABLED", false)?,
+            ask_preview_enabled: parsed("ASK_PREVIEW_ENABLED", false)?,
             s3_endpoint: env::var("S3_ENDPOINT")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),

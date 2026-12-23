@@ -2,8 +2,10 @@
 //! All document writes and job completion happen together in one transaction.
 
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+
+use crate::attachment_text;
 
 #[derive(Debug, sqlx::FromRow)]
 struct Job {
@@ -21,6 +23,13 @@ struct Source {
     ancestors: Vec<String>,
     tags: Vec<String>,
     topics: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ImageCaption {
+    id: Uuid,
+    caption: Option<String>,
+    caption_hash: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -188,7 +197,8 @@ async fn process(db: &PgPool, job: &Job) -> anyhow::Result<Outcome> {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        if changed == 0 {
+        let caption_changes = sync_image_captions(&mut tx, job.artifact_id).await?;
+        if changed + caption_changes == 0 {
             Outcome::Unchanged
         } else {
             Outcome::Indexed
@@ -210,6 +220,44 @@ async fn process(db: &PgPool, job: &Job) -> anyhow::Result<Outcome> {
     .await?;
     tx.commit().await?;
     Ok(outcome)
+}
+
+async fn sync_image_captions(
+    connection: &mut PgConnection,
+    artifact_id: Uuid,
+) -> anyhow::Result<u64> {
+    let images = sqlx::query_as::<_, ImageCaption>(
+        "SELECT f.id, CASE WHEN f.status = 'processed' THEN f.caption END AS caption,
+                CASE WHEN f.status = 'processed' THEN search_caption_hash(f.caption) END AS caption_hash
+         FROM attachments f
+         WHERE f.artifact_id = $1 AND f.kind = 'image'
+           AND (f.caption IS NOT NULL OR EXISTS (
+               SELECT 1 FROM search_documents d WHERE d.artifact_id = $1
+                 AND d.attachment_id = f.id AND d.source_kind = 'image_caption'
+           ))
+         FOR KEY SHARE OF f SKIP LOCKED",
+    )
+    .bind(artifact_id)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut changed = 0;
+    for image in images {
+        let mut chunks = Vec::new();
+        if let Some(caption) = image.caption {
+            attachment_text::append_chunks(&mut chunks, &caption, None, false);
+        }
+        changed += attachment_text::save_chunks(
+            connection,
+            artifact_id,
+            image.id,
+            "image_caption",
+            &chunks,
+            image.caption_hash.as_deref(),
+        )
+        .await?;
+    }
+    Ok(changed)
 }
 
 fn canonical_text(source: &Source) -> String {

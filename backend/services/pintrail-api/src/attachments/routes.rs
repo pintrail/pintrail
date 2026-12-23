@@ -1,5 +1,6 @@
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Redirect};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -10,6 +11,7 @@ use super::model::{
     Attachment, AttachmentView, ProcessingStatus, UpdateAttachmentRequest, UploadIntentRequest,
 };
 use crate::authors::extractors::RequireEditor;
+use crate::authors::model::Author;
 use crate::error::{AppError, AppResult};
 use crate::identity::Identity;
 use crate::state::AppState;
@@ -22,10 +24,88 @@ pub fn router() -> Router<AppState> {
             post(upload_intent),
         )
         .route("/attachments/{id}/complete", post(complete_upload))
+        .route("/attachments/{id}/pdf/{page}", get(open_pdf_page))
+        .route("/attachments/{id}/image", get(open_image_source))
+        .route("/attachments/{id}/text", get(open_text_note))
         .route(
             "/attachments/{id}",
             get(detail).patch(update).delete(remove),
         )
+}
+
+async fn open_text_note(
+    _identity: Identity,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    let key: String = sqlx::query_scalar(
+        "SELECT f.original_storage_key FROM attachments f
+         WHERE f.id = $1 AND f.kind = 'text' AND f.status = 'processed'
+           AND f.original_mime_type = 'text/plain' AND artifact_is_published(f.artifact_id)
+           AND EXISTS (SELECT 1 FROM search_documents d
+                       WHERE d.attachment_id = f.id AND d.source_kind = 'text')",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound("text note"))?;
+    let url = state.storage.presigned_get(&key).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary(&url),
+    ))
+}
+
+async fn open_image_source(
+    _identity: Identity,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    let key: String = sqlx::query_scalar(
+        "SELECT f.processed_storage_key FROM attachments f
+         WHERE f.id = $1 AND f.kind = 'image' AND f.status = 'processed'
+           AND f.processed_mime_type = 'image/webp' AND f.processed_storage_key IS NOT NULL
+           AND artifact_is_published(f.artifact_id)
+           AND EXISTS (SELECT 1 FROM search_documents d
+                       WHERE d.attachment_id = f.id
+                         AND (d.source_kind = 'image_ocr' OR (d.source_kind = 'image_caption'
+                              AND d.caption_hash = search_caption_hash(f.caption))))",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound("image source"))?;
+    let url = state.storage.presigned_get(&key).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary(&url),
+    ))
+}
+
+/// Open the original file rather than the WebP preview. Issue a fresh signed
+/// URL only after checking that this published attachment still has the page.
+async fn open_pdf_page(
+    _identity: Identity,
+    State(state): State<AppState>,
+    Path((id, page)): Path<(Uuid, i32)>,
+) -> AppResult<impl IntoResponse> {
+    let key: String = sqlx::query_scalar(
+        "SELECT f.original_storage_key FROM attachments f
+         WHERE f.id = $1 AND f.kind = 'pdf' AND f.status = 'processed'
+           AND artifact_is_published(f.artifact_id)
+           AND EXISTS (SELECT 1 FROM search_documents d
+                       WHERE d.attachment_id = f.id AND d.source_kind = 'pdf' AND d.page_number = $2)",
+    )
+    .bind(id)
+    .bind(page)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound("PDF page"))?;
+    let url = state.storage.presigned_get(&key).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary(&format!("{url}#page={page}")),
+    ))
 }
 
 const SELECT_COLUMNS: &str = r#"
@@ -311,6 +391,16 @@ async fn update(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateAttachmentRequest>,
 ) -> AppResult<Json<Value>> {
+    let row = patch_attachment(&state, &editor.0, id, body).await?;
+    Ok(Json(json!({ "attachment": to_view(&state, row).await? })))
+}
+
+pub(crate) async fn patch_attachment(
+    state: &AppState,
+    author: &Author,
+    id: Uuid,
+    body: UpdateAttachmentRequest,
+) -> AppResult<Attachment> {
     if body.caption.is_none() && body.position.is_none() {
         return Err(AppError::BadRequest(
             "provide at least one of caption or position".into(),
@@ -320,14 +410,24 @@ async fn update(
     if matches!(body.position, Some(p) if p < 0) {
         return Err(AppError::BadRequest("position must not be negative".into()));
     }
+    if body
+        .caption
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|caption| caption.chars().count() > 500)
+    {
+        return Err(AppError::BadRequest(
+            "A caption can contain up to 500 characters.".into(),
+        ));
+    }
 
     let artifact_id: Uuid = sqlx::query_scalar("SELECT artifact_id FROM attachments WHERE id = $1")
         .bind(id)
         .fetch_optional(&state.db)
         .await?
         .ok_or(AppError::NotFound("attachment"))?;
-    let mut tx = crate::audit::begin_as(&state.db, editor.0.id).await?;
-    crate::audit::ensure_can_modify(&mut *tx, &editor.0, artifact_id).await?;
+    let mut tx = crate::audit::begin_as(&state.db, author.id).await?;
+    crate::audit::ensure_can_modify(&mut *tx, author, artifact_id).await?;
     let row = sqlx::query_as::<_, Attachment>(&format!(
         r#"
         UPDATE attachments SET
@@ -344,10 +444,10 @@ async fn update(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound("attachment"))?;
-    crate::audit::touch(&mut tx, &editor.0, artifact_id).await?;
+    crate::audit::touch(&mut tx, author, artifact_id).await?;
     tx.commit().await?;
 
-    Ok(Json(json!({ "attachment": to_view(&state, row).await? })))
+    Ok(row)
 }
 
 /// Deletes the row and both objects.

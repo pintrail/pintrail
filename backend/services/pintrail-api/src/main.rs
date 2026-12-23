@@ -1,5 +1,6 @@
 mod admin;
 mod artifacts;
+mod ask;
 mod attachments;
 mod audit;
 mod authors;
@@ -112,6 +113,8 @@ async fn main() -> anyhow::Result<()> {
     // migration and before accepting requests; disabled by default.
     state.search =
         search::SearchService::configured(&state.db, state.settings.search_enabled).await?;
+    state.answers =
+        ask::Provider::configured(state.search.is_some(), state.settings.ask_preview_enabled)?;
 
     let app = router(state);
 
@@ -138,6 +141,7 @@ fn router(state: AppState) -> Router {
         .merge(readers::router())
         .merge(artifacts::router())
         .merge(search::router())
+        .merge(ask::router())
         .merge(attachments::router())
         .merge(trails::router())
         .merge(comments::router())

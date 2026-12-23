@@ -3,7 +3,7 @@
    while anything is still processing, so a freshly uploaded photo turns into a
    thumbnail without a manual refresh. #}
 <div class="row">
-  <h3 style="margin:0">Media{{ help("media", "Photos and PDFs about this artifact. JPEG, PNG, WebP, HEIC, or PDF.") }}</h3>
+  <h3 style="margin:0">Attachments{{ help("media", "Attach photos, PDFs, or text notes about this artifact.") }}</h3>
   {% if can_edit %}
   <span class="push"></span>
   <label class="btn btn-sm touch-only" style="cursor:pointer">
@@ -12,19 +12,24 @@
            data-upload-for="{{ artifact_id }}" data-status-target="#upload-status">
   </label>
   <label class="btn btn-sm" style="cursor:pointer;margin-left:.4rem">
-    + Upload
-    <input type="file" multiple accept="image/*,application/pdf" style="display:none"
+    Upload files
+    <input type="file" multiple accept="image/*,application/pdf,text/plain,.txt" class="upload-input"
            data-upload-for="{{ artifact_id }}" data-status-target="#upload-status">
   </label>
   {% endif %}
 </div>
-<p id="upload-status" class="hint" style="min-height:1.1rem"></p>
+{% if can_edit %}
+<p class="hint">Add a photo caption to explain what it shows. Text notes use UTF-8 and can be up to 128 KiB for search.</p>
+{% endif %}
+<p id="upload-status" class="hint" role="status"></p>
 
 {% if attachments %}
 <div class="gallery">
   {% for m in attachments %}
   <div class="thumb">
-    {% if m.url and m.status == "processed" %}
+    {% if m.url and m.status == "processed" and m.kind == "text" %}
+      <div class="placeholder"><a href="{{ m.url }}">Open text note</a></div>
+    {% elif m.url and m.status == "processed" %}
       <img src="{{ m.url }}" alt="{{ m.caption or m.original_filename }}" loading="lazy">
     {% elif m.status == "failed" %}
       <div class="placeholder">failed</div>
@@ -32,6 +37,18 @@
       <div class="placeholder">processing…</div>
     {% endif %}
     <div class="cap">{{ m.caption or m.original_filename }}</div>
+    {% if can_edit and m.kind == "image" and m.status == "processed" %}
+    <details class="photo-caption">
+      <summary>{{ "Edit caption" if m.caption else "Add caption" }}</summary>
+      <form action="/studio/attachments/{{ m.id }}/caption" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="caption-{{ m.id }}">What does this photo show?</label>
+        <textarea id="caption-{{ m.id }}" name="caption" maxlength="500" rows="3">{{ m.caption or "" }}</textarea>
+        <button type="submit" class="btn-sm">Save caption</button>
+        {% if m.caption %}<small>Clear the field to remove the caption.</small>{% endif %}
+      </form>
+    </details>
+    {% endif %}
     <div class="st {{ 'processing' if m.status in ['queued','processing','pending_upload'] }} {{ 'failed' if m.status == 'failed' }}">
       <span>{{ m.status }}</span>
       {% if can_edit %}
@@ -46,7 +63,7 @@
   {% endfor %}
 </div>
 {% else %}
-<p class="hint">No media yet.{% if can_edit %} Upload photos or a PDF above.{% endif %}</p>
+<p class="hint">No attachments yet.</p>
 {% endif %}
 
 {% if processing %}

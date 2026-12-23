@@ -1,0 +1,86 @@
+<section class="artifact-search" hx-history="false" aria-labelledby="ask-heading">
+  <nav class="discover-tabs" aria-label="Find campus information">
+    <a href="{{ search_url }}" hx-get="{{ search_url }}" hx-target="#detail" hx-push-url="true">Search</a>
+    <a href="/studio/ask" aria-current="page">Ask Pintrail</a>
+  </nav>
+
+  <div class="card discover-compose">
+    <h1 id="ask-heading">Ask Pintrail</h1>
+    <p class="subtitle">Get an answer with links to the campus sources that support it.</p>
+    {% if enabled %}
+    <form action="/studio/ask" method="post" hx-post="/studio/ask" hx-target="#detail"
+          hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="find button">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="discover-label" for="ask-question">Your question</label>
+      <textarea id="ask-question" name="question" required maxlength="4096" rows="2"
+                placeholder="What is the rainforest room?">{{ question }}</textarea>
+      <div class="discover-ask-actions">
+        <button type="submit" class="btn-primary">Ask Pintrail</button>
+        <p class="search-progress" role="status">Finding sources and preparing an answer…</p>
+      </div>
+    </form>
+    {% if result is none and not error %}
+    <div class="discover-examples">
+      <span>Fill in an example</span>
+      <a href="/studio/ask?q=What+is+the+rainforest+room%3F#ask-question" hx-get="/studio/ask?q=What+is+the+rainforest+room%3F" hx-target="#detail" hx-push-url="true">Rainforest room</a>
+      <a href="/studio/ask?q=Where+can+I+buy+secondhand+clothes%3F#ask-question" hx-get="/studio/ask?q=Where+can+I+buy+secondhand+clothes%3F" hx-target="#detail" hx-push-url="true">Secondhand clothes</a>
+    </div>
+    {% endif %}
+    <details class="search-options">
+      <summary>{{ "How your question is used" if external_provider else "About the local preview" }}</summary>
+      {% if external_provider %}
+      <p class="hint">We send your question and relevant approved descriptions and image captions{% if pdf_sources %}, plus PDF passages{% endif %}{% if text_sources %}, and text-note passages{% endif %}, to Anthropic.</p>
+      {% else %}
+      <p class="hint">The local preview quotes matching text from approved descriptions and attachments.</p>
+      {% endif %}
+    </details>
+    {% else %}
+    <p class="flash">Q&amp;A is unavailable. Use Search to find published artifacts and sources.</p>
+    {% endif %}
+  </div>
+
+  {% if error %}
+  <p class="flash err" role="alert" tabindex="-1" data-discover-result>{{ error }}</p>
+  {% elif result is not none %}
+  <section class="search-results" aria-labelledby="answer-heading">
+    {% if result.status == "answered" %}
+    <div class="card discover-answer">
+      <h2 id="answer-heading" tabindex="-1" data-discover-result>{{ "Answer" if external_provider else "Answer from Pintrail sources" }}</h2>
+      <p class="answer-text">{{ result.answer }}</p>
+    </div>
+    <h2 class="discover-evidence-title">Supporting sources</h2>
+    <ul class="search-results-list">
+      {% for source in sources %}
+      <li class="card search-result">
+        <div class="source-types">
+          {% if source.pdf %}<span class="search-type">PDF · Page {{ source.pdf.page_number }}</span>
+          {% elif source.text_attachment_id %}<span class="search-type">Text note</span>
+          {% elif source.image_attachment_id and not source.is_ocr %}<span class="search-type">Image caption</span>
+          {% elif not source.is_ocr %}<span class="search-type">Artifact description</span>{% endif %}
+          {% if source.is_ocr %}<span class="search-type">OCR text</span>{% endif %}
+        </div>
+        <h3><a href="/studio/artifacts/{{ source.artifact_id }}">{{ source.name }}</a></h3>
+        <details class="answer-evidence" {% if loop.first %}open{% endif %}>
+          <summary>{{ "Supporting excerpt" if source.quotes|length == 1 else "Supporting excerpts" }}</summary>
+          {% for quote in source.quotes %}<blockquote>{{ quote }}</blockquote>{% endfor %}
+        </details>
+        {% if source.pdf %}
+        <a class="discover-action" href="/attachments/{{ source.pdf.attachment_id }}/pdf/{{ source.pdf.page_number }}">Open PDF at page {{ source.pdf.page_number }}</a>
+        {% elif source.image_attachment_id %}
+        <a class="discover-action" href="/attachments/{{ source.image_attachment_id }}/image">Open image</a>
+        {% elif source.text_attachment_id %}
+        <a class="discover-action" href="/attachments/{{ source.text_attachment_id }}/text">Open text note</a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="card discover-empty">
+      <h2 id="answer-heading" tabindex="-1" data-discover-result>Not enough evidence</h2>
+      <p>Try naming a specific place or feature. You can also browse search results for this question.</p>
+      <a class="discover-action" href="{{ search_url }}" hx-get="{{ search_url }}" hx-target="#detail" hx-push-url="true">Search for this question</a>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+</section>

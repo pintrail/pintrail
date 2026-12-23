@@ -183,7 +183,7 @@ fn crumbs(known: &HashMap<Uuid, (String, Option<Uuid>)>, id: Uuid) -> Vec<Crumb>
 
 /// Percent-encodes a query-string value (RFC 3986 unreserved characters
 /// pass through).
-fn encode(s: &str) -> String {
+pub(super) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

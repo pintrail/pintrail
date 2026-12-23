@@ -259,20 +259,27 @@
   //   POST /attachments/{id}/complete                -> hands it to the worker
   // Then htmx polls the gallery fragment until the worker produces a thumbnail.
   async function uploadFiles(artifactId, files, statusEl) {
+    let uploaded = 0;
+    const errors = [];
     for (const file of files) {
       statusEl.textContent = "Uploading " + file.name + "…";
       try {
+        const mimeType = file.type || (/\.txt$/i.test(file.name) ? "text/plain" : "");
+        if (mimeType === "text/plain" && file.size > 128 * 1024) {
+          errors.push(file.name + " is larger than the 128 KiB limit for searchable text notes.");
+          continue;
+        }
         const intentRes = await fetch(
           "/artifacts/" + artifactId + "/attachments/upload-intent",
           {
             method: "POST",
             credentials: "same-origin",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ filename: file.name, mime_type: file.type }),
+            body: JSON.stringify({ filename: file.name, mime_type: mimeType }),
           }
         );
         if (!intentRes.ok) {
-          statusEl.textContent = (await intentRes.json()).error || "Upload rejected.";
+          errors.push(file.name + " — " + ((await intentRes.json()).error || "Upload rejected."));
           continue;
         }
         const intent = await intentRes.json();
@@ -282,24 +289,31 @@
           headers: { "content-type": intent.required_headers["content-type"] },
           body: file,
         });
-        if (!putRes.ok) { statusEl.textContent = "Storage rejected the upload."; continue; }
+        if (!putRes.ok) { errors.push(file.name + " — storage rejected the upload."); continue; }
 
         const doneRes = await fetch(
           "/attachments/" + intent.attachment_id + "/complete",
           { method: "POST", credentials: "same-origin" }
         );
         if (!doneRes.ok) {
-          statusEl.textContent = (await doneRes.json()).error || "Could not finalise.";
+          errors.push(file.name + " — " + ((await doneRes.json()).error || "Could not finish the upload."));
           continue;
         }
-      } catch (err) {
-        statusEl.textContent = "Upload failed: " + err;
-        continue;
+        uploaded++;
+      } catch {
+        errors.push(file.name + " — upload failed. Try again.");
       }
     }
-    statusEl.textContent = "";
-    // Tell the gallery to refresh; it polls until processing finishes.
-    document.body.dispatchEvent(new CustomEvent("refresh-attachments"));
+    const gallery = document.getElementById("attachments");
+    if (gallery?.querySelector("[data-upload-for]")?.dataset.uploadFor !== artifactId) return;
+    const message = errors.join(" ");
+    const currentStatus = gallery.querySelector("#upload-status");
+    if (currentStatus) currentStatus.textContent = message;
+    if (uploaded) {
+      // Keep partial upload failures visible after the gallery starts polling.
+      if (errors.length) gallery.dataset.uploadErrors = message;
+      document.body.dispatchEvent(new CustomEvent("refresh-attachments"));
+    }
   }
 
   // Wired via event delegation so it survives htmx swaps.
@@ -307,8 +321,19 @@
     const input = e.target.closest("input[type=file][data-upload-for]");
     if (!input || !input.files.length) return;
     const status = document.querySelector(input.dataset.statusTarget);
-    uploadFiles(input.dataset.uploadFor, input.files, status);
+    const gallery = document.getElementById("attachments");
+    if (gallery) delete gallery.dataset.uploadErrors;
+    uploadFiles(input.dataset.uploadFor, Array.from(input.files), status);
     input.value = "";
+  });
+
+  document.addEventListener("htmx:afterSwap", function (e) {
+    const target = e.detail.target;
+    if (target.id === "detail") target.querySelector("[data-discover-result]")?.focus();
+    if (target.id === "attachments" && target.dataset.uploadErrors) {
+      const status = target.querySelector("#upload-status");
+      if (status) status.textContent = target.dataset.uploadErrors;
+    }
   });
 
   // --- artifact form ------------------------------------------------------

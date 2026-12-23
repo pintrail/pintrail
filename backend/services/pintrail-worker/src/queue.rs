@@ -8,6 +8,8 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::attachment_text::{self, Chunk, SourceKind};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "attachment_kind", rename_all = "lowercase")]
 pub enum AttachmentKind {
@@ -31,21 +33,22 @@ pub struct Job {
     pub created_at: DateTime<Utc>,
 }
 
-/// Claims up to `limit` queued attachments, marking them `processing`.
+/// Claim an attachment just before processing it. Other jobs remain in the
+/// queue while OCR runs, so their claim timers cannot expire while waiting.
 ///
 /// The UPDATE and the SELECT are one statement so a claim cannot be lost
 /// between them. `SKIP LOCKED` means a replica steps over rows another replica
 /// has locked rather than blocking on them.
-pub async fn claim(db: &PgPool, limit: i64) -> anyhow::Result<Vec<Job>> {
-    let jobs = sqlx::query_as::<_, Job>(
+pub async fn claim(db: &PgPool, attempted: &[Uuid]) -> anyhow::Result<Option<Job>> {
+    let job = sqlx::query_as::<_, Job>(
         r#"
         WITH claimed AS (
             SELECT id
             FROM attachments
-            WHERE status = 'queued'
+            WHERE status = 'queued' AND id <> ALL($1)
             ORDER BY created_at
             FOR UPDATE SKIP LOCKED
-            LIMIT $1
+            LIMIT 1
         )
         UPDATE attachments a
         SET status = 'processing',
@@ -57,11 +60,11 @@ pub async fn claim(db: &PgPool, limit: i64) -> anyhow::Result<Vec<Job>> {
                   a.original_storage_key, a.attempts, a.created_at
         "#,
     )
-    .bind(limit)
-    .fetch_all(db)
+    .bind(attempted)
+    .fetch_optional(db)
     .await?;
 
-    Ok(jobs)
+    Ok(job)
 }
 
 pub struct Success {
@@ -69,10 +72,12 @@ pub struct Success {
     pub processed_mime_type: String,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    pub search_chunks: Vec<Chunk>,
 }
 
-pub async fn mark_processed(db: &PgPool, id: Uuid, result: Success) -> anyhow::Result<()> {
-    sqlx::query(
+pub async fn mark_processed(db: &PgPool, job: &Job, result: Success) -> anyhow::Result<bool> {
+    let mut tx = db.begin().await?;
+    let updated = sqlx::query(
         r#"
         UPDATE attachments
         SET status = 'processed',
@@ -82,18 +87,40 @@ pub async fn mark_processed(db: &PgPool, id: Uuid, result: Success) -> anyhow::R
             height = $5,
             error_message = NULL,
             claimed_at = NULL
-        WHERE id = $1
+        WHERE id = $1 AND status = 'processing' AND attempts = $6
         "#,
     )
-    .bind(id)
+    .bind(job.id)
     .bind(result.processed_storage_key)
     .bind(result.processed_mime_type)
     .bind(result.width)
     .bind(result.height)
-    .execute(db)
-    .await?;
+    .bind(job.attempts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
 
-    Ok(())
+    if updated == 0 {
+        return Ok(false);
+    }
+    if let Some(kind) = match job.kind {
+        AttachmentKind::Pdf => Some(SourceKind::Pdf),
+        AttachmentKind::Image => Some(SourceKind::ImageOcr),
+        AttachmentKind::Text => Some(SourceKind::Text),
+        _ => None,
+    } {
+        attachment_text::save_chunks(
+            &mut tx,
+            job.artifact_id,
+            job.id,
+            kind.as_str(),
+            &result.search_chunks,
+            None,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Records a failure, retrying until `max_attempts` is spent.
@@ -118,10 +145,11 @@ pub async fn mark_failed(
     if give_up {
         sqlx::query(
             "UPDATE attachments SET status = 'failed', error_message = $2, claimed_at = NULL \
-             WHERE id = $1",
+             WHERE id = $1 AND status = 'processing' AND attempts = $3",
         )
         .bind(id)
         .bind(&message)
+        .bind(attempts)
         .execute(db)
         .await?;
     } else {
@@ -129,10 +157,11 @@ pub async fn mark_failed(
         // so this cannot loop forever.
         sqlx::query(
             "UPDATE attachments SET status = 'queued', error_message = $2, claimed_at = NULL \
-             WHERE id = $1",
+             WHERE id = $1 AND status = 'processing' AND attempts = $3",
         )
         .bind(id)
         .bind(&message)
+        .bind(attempts)
         .execute(db)
         .await?;
     }
